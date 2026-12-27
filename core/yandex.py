@@ -32,6 +32,8 @@ class YandexMusicExporter:
         else:
             artist = "Unknown Artist"
         name = fetched.title
+        if fetched.version:  # Remix, Live, ...
+            name = f'{name} ({fetched.version})'
         return Track(artist, name)
     
     def _process_podcast(self, podcast) -> Podcast:
@@ -77,6 +79,8 @@ class YandexMusicExporter:
                     if results_dict.get(i):
                         result.append(results_dict[i])
 
+        if len(result) < len(tracks):
+            print(f'Не удалось экспортировать: {len(tracks) - len(result)} из {len(tracks)}')
         return result
     
     def export_liked_podcasts(self, max_workers: int = 5) -> List[Podcast]:

@@ -1,5 +1,13 @@
 import json
 import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+from yandex_music import Client
+from yandex_music.exceptions import YandexMusicError
 
 from core import YandexMusicExporter
 from core import YoutubeImporter
@@ -10,10 +18,15 @@ from core.podcast import Podcast
 
 def export_from_yandex(out_path: str) -> None:
     """Export tracks from Yandex Music to JSON file."""
-    token = input("Введи токен Yandex Music: ").strip()
+    token = input("Токен Yandex Music (Enter — войти по коду): ").strip()
     if not token:
-        print("Ошибка: токен не указан")
-        return
+        try:
+            token = Client().device_auth(on_code=lambda c: print(
+                f"\nОткрой {c.verification_url} и введи код: {c.user_code}\nЖду подтверждения...",
+                flush=True)).access_token
+        except YandexMusicError as e:
+            print(f"Ошибка входа в Яндекс: {e}")
+            return
 
     importer = YandexMusicExporter(token)
 
@@ -70,6 +83,17 @@ def import_to_youtube(in_path: str, youtube_creds: str) -> None:
         playlists.append(Playlist(playlist['title'], playlist['description'], tracklist))
     print(f'Загружено {len(playlists)} плейлистов из {in_path}')
 
+    # Повтор только треков с ошибками; остальные записи в not_found и errors сохраняются
+    failed_tracks = [t for t in data.get('errors', []) if 'artist' in t]
+    retry = bool(failed_tracks) and input(
+        f"В прошлый раз было треков с ошибками: {len(failed_tracks)}. "
+        "Повторить только их? (Y/n): ").strip().lower() not in ('n', 'н')
+    if retry:
+        tracks = [Track(artist=t['artist'], name=t['name']) for t in failed_tracks]
+        podcasts, playlists = [], []
+    old_not_found = data['not_found'] if retry else []
+    old_errors = [e for e in data['errors'] if 'artist' not in e] if retry else []
+
     # Выбор режима импорта
     print("\nРежим импорта:")
     print("  1. Быстрый (параллельный, порядок не сохраняется)")
@@ -79,11 +103,18 @@ def import_to_youtube(in_path: str, youtube_creds: str) -> None:
     keep_order = mode_choice != "1"
 
     exporter = YoutubeImporter(youtube_creds)
+    try:
+        print(f"Аккаунт YouTube: {exporter.ytmusic.get_account_info()['accountName']}")
+    except Exception as e:
+        print(f"Не удалось проверить вход в YouTube Music: {e}")
+        print("Скорее всего, сессия истекла: настрой авторизацию заново (пункт 4).")
+        if input("Всё равно продолжить? (y/N): ").strip().lower() not in ('y', 'д'):
+            return
 
     print('Импорт треков в YouTube Music...')
     tracks_not_found, tracks_errors = exporter.import_liked_tracks(tracks, keep_order=keep_order)
-    data['not_found'] = [{'artist': t.artist, 'name': t.name} for t in tracks_not_found]
-    data['errors'] = [{'artist': t.artist, 'name': t.name} for t in tracks_errors]
+    data['not_found'] = old_not_found + [{'artist': t.artist, 'name': t.name} for t in tracks_not_found]
+    data['errors'] = old_errors + [{'artist': t.artist, 'name': t.name} for t in tracks_errors]
 
     for track in tracks_not_found:
         print(f'Не найдено: {track.artist} - {track.name}')
@@ -147,13 +178,11 @@ def auto_browser_auth(creds_path: str) -> None:
     print("3. Браузер закроется автоматически\n")
 
     captured_headers = {}
+    pending = []
 
     def capture_request(request):
-        nonlocal captured_headers
         if "music.youtube.com/youtubei/v1/browse" in request.url and request.method == "POST":
-            headers = dict(request.headers)
-            if "cookie" in headers and "authorization" in headers:
-                captured_headers = headers
+            pending.append(request)
 
     try:
         with sync_playwright() as p:
@@ -167,8 +196,13 @@ def auto_browser_auth(creds_path: str) -> None:
 
             # Ждём пока пользователь залогинится и headers будут перехвачены
             print("Ожидание авторизации...")
-            for _ in range(120):  # Максимум 2 минуты
+            for _ in range(300):  # Максимум 5 минут
                 page.wait_for_timeout(1000)
+                while pending and not captured_headers:
+                    # request.headers не содержит cookie, нужен all_headers()
+                    headers = pending.pop(0).all_headers()
+                    if "cookie" in headers and "authorization" in headers:
+                        captured_headers = headers
                 if captured_headers:
                     break
 
@@ -181,7 +215,7 @@ def auto_browser_auth(creds_path: str) -> None:
         # Сохраняем только нужные headers
         headers_to_save = {
             "accept": captured_headers.get("accept", "*/*"),
-            "accept-encoding": captured_headers.get("accept-encoding", "gzip, deflate"),
+            "accept-encoding": "gzip, deflate",
             "accept-language": captured_headers.get("accept-language", "en-US,en;q=0.9"),
             "authorization": captured_headers.get("authorization", ""),
             "content-type": captured_headers.get("content-type", "application/json"),
@@ -199,6 +233,7 @@ def auto_browser_auth(creds_path: str) -> None:
 
         with open(creds_path, 'w') as f:
             json.dump(headers_to_save, f, indent=4)
+        os.chmod(creds_path, 0o600)
 
         print(f"\nАвторизация сохранена в {creds_path}")
 
@@ -207,30 +242,55 @@ def auto_browser_auth(creds_path: str) -> None:
         print("\nПопробуй ручной способ (вариант 2)")
 
 
+def curl_to_headers(text: str) -> str:
+    """Convert Chrome's "Copy as cURL" to raw headers. Other text is returned unchanged."""
+    if not text.lstrip().startswith("curl "):
+        return text
+    # The request body is not needed, and its $'...' quoting breaks shlex
+    text = re.split(r"\s--data", text)[0]
+    args = shlex.split(text.replace("\\\n", " "))
+    lines = []
+    for flag, value in zip(args, args[1:]):
+        if flag in ("-H", "--header"):
+            lines.append(value)
+        elif flag in ("-b", "--cookie"):
+            lines.append(f"cookie: {value}")
+    return "\n".join(lines)
+
+
 def manual_browser_auth(creds_path: str) -> None:
     """Manual browser authentication setup."""
     from ytmusicapi import setup
 
     print("\n=== Ручная авторизация ===")
-    print("1. Открой https://music.youtube.com в браузере (войди в аккаунт)")
-    print("2. Открой DevTools (F12)")
-    print("3. Вкладка Network, фильтр по 'browse'")
-    print("4. Кликни на любой POST запрос к browse?...")
-    print("5. Скопируй ВСЕ Request Headers и сохрани их в текстовый файл")
-    print("\nТерминал может обрезать длинную строку cookie при вставке, поэтому лучше через файл.")
-    headers_path = input("Путь к файлу с заголовками (Enter — вставить вручную): ").strip().strip("'\"")
+    print("1. Открой https://music.youtube.com в обычном браузере (войди в аккаунт)")
+    print("2. Открой DevTools (F12, на Mac Cmd+Option+I), вкладка Network, фильтр 'browse'")
+    print("3. Кликни на «Библиотека», чтобы появился POST запрос browse?...")
+    print("4. Правый клик по нему:")
+    print("   Chrome:  Copy → Copy as cURL")
+    print("   Firefox: Copy Value → Copy Request Headers")
 
-    if headers_path:
-        with open(os.path.expanduser(headers_path), encoding='utf-8') as f:
-            setup(filepath=creds_path, headers_raw=f.read())
-    else:
-        print("\nВставь заголовки и нажми Ctrl+D (Ctrl+Z и Enter в Windows):\n")
-        setup(filepath=creds_path)
+    clipboard = shutil.which("pbpaste")
+    hint = "взять из буфера обмена" if clipboard else "вставить вручную"
+    path = input(f"\nПуть к файлу с заголовками (Enter — {hint}): ").strip().strip("'\"")
 
-    if os.path.exists(creds_path):
-        print(f"\nАвторизация сохранена в {creds_path}")
-    else:
-        print("\nОшибка: файл не создан")
+    try:
+        if path:
+            with open(os.path.expanduser(path), encoding='utf-8') as f:
+                raw = f.read()
+        elif clipboard:
+            raw = subprocess.run([clipboard], capture_output=True, check=True).stdout.decode('utf-8')
+        else:
+            print("\nВставь заголовки и нажми Ctrl+D (Ctrl+Z и Enter в Windows):\n")
+            raw = sys.stdin.read()
+        setup(filepath=creds_path, headers_raw=curl_to_headers(raw))
+    except Exception as e:
+        print(f"\nОшибка: {e}")
+        print("Проверь, что скопирован POST запрос browse и ты вошёл в аккаунт.")
+        return
+
+    os.chmod(creds_path, 0o600)
+    print(f"\nАвторизация сохранена в {creds_path}")
 
 
 def full_transfer(tracks_path: str, youtube_creds: str) -> None:
