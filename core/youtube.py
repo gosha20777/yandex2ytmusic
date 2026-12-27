@@ -181,10 +181,10 @@ class YoutubeImporter:
         for idx in range(len(tracks)):
             track, video_id, error = search_results[idx]
 
-            if error == 'not_found' or not video_id:
-                not_found.append(track)
-            elif error:
+            if error and error != 'not_found':
                 errors.append(track)
+            elif not video_id:
+                not_found.append(track)
             else:
                 tracks_to_add.append(video_id)
         
@@ -229,10 +229,10 @@ class YoutubeImporter:
         for idx in range(len(tracks)):
             track, video_id, error = search_results[idx]
 
-            if error == 'not_found' or not video_id:
-                not_found.append(track)
-            elif error:
+            if error and error != 'not_found':
                 errors.append(track)
+            elif not video_id:
+                not_found.append(track)
             else:
                 tracks_to_like.append((idx, track, video_id))
 
@@ -270,21 +270,32 @@ class YoutubeImporter:
                             pbar.write(f'Like error: {track.artist} - {track.name}: {e}')
                         pbar.update(1)
 
-        # YouTube sometimes drops likes without returning an error: retry the ones that didn't stick
-        failed = set(errors)
-        liked_ids = {s['videoId'] for s in self.ytmusic.get_liked_songs(limit=None)['tracks']}
-        missing = [(track, video_id) for _, track, video_id in tracks_to_like
-                   if video_id not in liked_ids and track not in failed]
-        if missing:
-            print(f"Повторяю лайки, которые не сохранились: {len(missing)}")
-            for track, video_id in tqdm(missing, desc='Retry'):
-                self._like_track(track, video_id)
-                time.sleep(1)
-            liked_ids = {s['videoId'] for s in self.ytmusic.get_liked_songs(limit=None)['tracks']}
-            errors += [track for track, video_id in missing if video_id not in liked_ids]
+        if tracks_to_like:
+            try:
+                self._retry_dropped_likes(tracks_to_like, errors)
+            except Exception as e:
+                print(f'Не удалось проверить, сохранились ли лайки: {e}')
 
         return not_found, errors
-    
+
+    def _liked_ids(self) -> set:
+        return {s['videoId'] for s in self.ytmusic.get_liked_songs(limit=None)['tracks']}
+
+    def _retry_dropped_likes(self, tracks_to_like: list, errors: List[Track]) -> None:
+        """YouTube sometimes drops likes without returning an error: retry the ones that didn't stick."""
+        failed = set(errors)
+        liked_ids = self._liked_ids()
+        missing = [(track, video_id) for _, track, video_id in tracks_to_like
+                   if video_id not in liked_ids and track not in failed]
+        if not missing:
+            return
+        print(f'Повторяю лайки, которые не сохранились: {len(missing)}')
+        for track, video_id in tqdm(missing, desc='Retry'):
+            self._like_track(track, video_id)
+            time.sleep(1)
+        liked_ids = self._liked_ids()
+        errors += [track for track, video_id in missing if video_id not in liked_ids]
+
     def import_liked_podcasts(self, podcasts: List[Podcast], max_workers: int = 5, keep_order: bool = True) -> Tuple[List[Podcast], List[Podcast]]:
         """
         Import podcasts to YouTube Music.
@@ -322,10 +333,10 @@ class YoutubeImporter:
         for idx in range(len(podcasts)):
             podcast, playlist_id, error = search_results[idx]
 
-            if error == 'not_found' or not playlist_id:
-                not_found.append(podcast)
-            elif error:
+            if error and error != 'not_found':
                 errors.append(podcast)
+            elif not playlist_id:
+                not_found.append(podcast)
             else:
                 podcasts_to_like.append((idx, podcast, playlist_id))
 
@@ -383,12 +394,12 @@ class YoutubeImporter:
         with tqdm(total=len(playlists), desc='Playlist creation') as pbar:
             for playlist in playlists:
                 try:
-                    not_found, errors = self._create_playlist(playlist, max_workers=max_workers)
-                    if not_found or errors:
+                    not_found, search_errors = self._create_playlist(playlist, max_workers=max_workers)
+                    if not_found or search_errors:
                         print(f'Плейлист: {playlist.title}')
                         for track in not_found:
                             print(f'Не найдено: {track.artist} - {track.name}')
-                        for track in errors:
+                        for track in search_errors:
                             print(f'Ошибка при поиске: {track.artist} - {track.name}')
                     pbar.set_postfix_str(f'{playlist.title}'[:40])
                 except Exception as e:

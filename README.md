@@ -63,7 +63,10 @@ python main.py
 
 ## Подробная инструкция
 
-### Шаг 1: Получить токен Yandex Music
+### Шаг 1: Вход в Yandex Music
+При экспорте нажми Enter на вопросе о токене, открой https://ya.ru/device и введи код из терминала.
+
+Либо получи токен вручную:
 
 1. Перейди на [oauth.yandex.ru/authorize](https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d)
 2. Войди в аккаунт Яндекс
@@ -76,7 +79,7 @@ python main.py
 ```bash
 python main.py
 # Выбери: 2. Только экспорт из Яндекс Музыки
-# Введи токен
+# Нажми Enter для входа по коду или введи токен
 ```
 
 Треки, плейлисты и подкасты сохранятся в файл `tracks.json`. Многопоточная обработка ускоряет процесс в ~5 раз.
@@ -107,8 +110,8 @@ python main.py
 6. Найди POST запрос к `browse?...` и кликни на него
 7. Скопируй Request Headers:
    - **Firefox**: правый клик → Copy Value → Copy Request Headers
-   - **Chrome**: правый клик → Copy → Copy request headers
-8. Вставь в терминал и нажми **Ctrl+D**
+   - **Chrome**: правый клик → Copy → Copy as cURL
+8. На Mac нажми Enter: программа возьмёт данные из буфера обмена. На других системах сохрани их в файл и укажи путь
 
 ### Шаг 4: Импорт в YouTube Music
 

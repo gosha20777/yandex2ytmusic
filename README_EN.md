@@ -66,7 +66,10 @@ Import mode:
 
 ## Detailed Instructions
 
-### Step 1: Get Yandex Music Token
+### Step 1: Sign In to Yandex Music
+During export, press Enter at the token prompt, open https://ya.ru/device and enter the code shown in the terminal.
+
+Or get a token manually:
 
 1. Go to [oauth.yandex.ru/authorize](https://oauth.yandex.ru/authorize?response_type=token&client_id=23cabbbdc6cd418abb4b39c32c41195d)
 2. Sign in to your Yandex account
@@ -79,7 +82,7 @@ Or follow the [yandex-music documentation](https://yandex-music.readthedocs.io/e
 ```bash
 python main.py
 # Choose: 2. Export from Yandex Music only
-# Enter token
+# Press Enter to sign in with a code, or enter a token
 ```
 
 Tracks, playlists and podcasts will be saved to `tracks.json`. Multithreaded processing speeds up the process ~5x.
@@ -110,8 +113,8 @@ The program will automatically capture the required headers and create `browser.
 6. Find a POST request to `browse?...` and click on it
 7. Copy Request Headers:
    - **Firefox**: right-click → Copy Value → Copy Request Headers
-   - **Chrome**: right-click → Copy → Copy request headers
-8. Paste in terminal and press **Ctrl+D**
+   - **Chrome**: right-click → Copy → Copy as cURL
+8. On macOS press Enter to read the clipboard. On other systems save to a file and enter its path
 
 ### Step 4: Import Tracks and Podcasts to YouTube Music
 
